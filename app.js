@@ -273,14 +273,44 @@ function lerDuracaoDeArquivo(track) {
 // ===== VISUALIZAÇÕES =====
 // YouTube: views públicas vindas da API. Links diretos: reproduções do usuário dentro do app.
 const viewsYoutubeCache = {};
+// Contagem de reproduções guardada na conta do usuário (usuarios/<uid>/views_midias),
+// para não zerar ao sair da conta ou trocar de aparelho.
+let viewsDaConta = {};
 function chaveViewsLocais() { return 'midiaViewsApp_' + (currentUserUid || 'anon'); }
-function lerViewsLocais() { try { return JSON.parse(localStorage.getItem(chaveViewsLocais()) || '{}'); } catch (e) { return {}; } }
+function lerViewsLocaisAntigas() { try { return JSON.parse(localStorage.getItem(chaveViewsLocais()) || '{}'); } catch (e) { return {}; } }
+function lerViewsLocais() { return viewsDaConta; }
 function idViewLocal(track) { return String((track && track.link) || (track && track.título) || ''); }
+// Chaves do banco não aceitam . # $ / [ ] — gera um código curto e estável para cada mídia
+function chaveViewBanco(k) {
+    let h1 = 0x811c9dc5, h2 = 5381;
+    for (let i = 0; i < k.length; i++) { const c = k.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619) >>> 0; h2 = (Math.imul(h2, 33) + c) >>> 0; }
+    return 'v' + h1.toString(36) + h2.toString(36);
+}
+function refViewsConta(sub) { return firebase.database().ref(`usuarios/${currentUserUid}/views_midias` + (sub ? '/' + sub : '')); }
+async function carregarViewsDaConta(salvas) {
+    viewsDaConta = {};
+    const dados = salvas || {};
+    Object.keys(dados).forEach(id => { const it = dados[id]; if (it && it.link) viewsDaConta[it.link] = Number(it.total) || 0; });
+    // Leva para a conta as contagens antigas que estavam só neste aparelho
+    if (!currentUserUid) return;
+    const antigas = lerViewsLocaisAntigas();
+    const pend = Object.keys(antigas).filter(k => antigas[k] > (viewsDaConta[k] || 0));
+    for (const k of pend) {
+        try { await refViewsConta(chaveViewBanco(k)).update({ link: k, total: antigas[k] }); viewsDaConta[k] = antigas[k]; } catch (e) {}
+    }
+    if (pend.length) { try { localStorage.removeItem(chaveViewsLocais()); } catch (e) {} }
+}
 function registrarViewLocal(track) {
     if (!track || extractYoutubeId(track.link || '')) return;
-    const mapa = lerViewsLocais(); const k = idViewLocal(track); if (!k) return;
-    mapa[k] = (mapa[k] || 0) + 1;
-    try { localStorage.setItem(chaveViewsLocais(), JSON.stringify(mapa)); } catch (e) {}
+    const k = idViewLocal(track); if (!k) return;
+    viewsDaConta[k] = (viewsDaConta[k] || 0) + 1;
+    if (!currentUserUid) return;
+    const ref = refViewsConta(chaveViewBanco(k));
+    ref.child('link').set(k).catch(() => {});
+    ref.child('total').transaction(n => (Number(n) || 0) + 1).then(r => {
+        if (r && r.committed && r.snapshot) { viewsDaConta[k] = Number(r.snapshot.val()) || viewsDaConta[k]; }
+    }).catch(e => console.error('Erro ao salvar visualização:', e));
+    ref.child('ultima').set(Date.now()).catch(() => {});
 }
 function formatarViews(n) {
     if (typeof n !== 'number' || !isFinite(n)) return '';
@@ -594,6 +624,7 @@ function checkSession() {
                 CONFIG.FIREBASE_URL = perfil.firebaseUrl;
                 CONFIG.YT_API_KEY = YT_API_KEY_GLOBAL;
                 carregarFavoritosDoPerfil(perfil.favoritos);
+                await carregarViewsDaConta(perfil.views_midias);
                 
                 aplicarCorTema(perfil.cor_tema || "#ff0000");
                 posicionarSetaPelaCor(perfil.cor_tema || "#ff0000");
@@ -730,7 +761,7 @@ function handleLogoutActions() {
 
 function limparInterfaceLocal() {
     document.body.className = ""; 
-    currentUserUid = ""; CONFIG.FIREBASE_URL = ""; CONFIG.YT_API_KEY = YT_API_KEY_GLOBAL;
+    currentUserUid = ""; viewsDaConta = {}; CONFIG.FIREBASE_URL = ""; CONFIG.YT_API_KEY = YT_API_KEY_GLOBAL;
     if (ytPlayer) { try { ytPlayer.stopVideo(); } catch(e){} }
     if (document.getElementById('universal-player')) document.getElementById('universal-player').src = "";
     try { pararStreamAtual(); } catch (e) {}
@@ -1195,10 +1226,41 @@ function inicializarSeletorCoresLinear() {
     document.addEventListener('touchend', () => isDragging = false);
 }
 
+function atualizarCapaCadastro(valor, automatica = false) {
+    const campo = document.getElementById('media-cover');
+    if (!campo) return;
+    campo.value = String(valor || '').trim();
+    campo.dataset.capaAutomatica = automatica ? campo.value : '';
+    document.getElementById('prev-thumb').src = campo.value || 'https://placehold.co/120x90?text=Aguardando';
+}
+
+function configurarCapaCadastro() {
+    const campo = document.getElementById('media-cover');
+    const upload = document.getElementById('media-cover-upload');
+    if (!campo || !upload) return;
+    campo.addEventListener('input', () => {
+        atualizarCapaCadastro(campo.value);
+        upload.value = '';
+    });
+    upload.addEventListener('change', () => {
+        const arquivo = upload.files && upload.files[0];
+        if (!arquivo) return;
+        if (!/^image\/(png|jpeg|gif|webp|avif|bmp)$/i.test(arquivo.type)) {
+            upload.value = '';
+            uiAlert('Selecione uma imagem PNG, JPG, GIF, WebP, AVIF ou BMP.');
+            return;
+        }
+        const leitor = new FileReader();
+        leitor.onload = () => atualizarCapaCadastro(leitor.result);
+        leitor.onerror = () => { upload.value = ''; uiAlert('Não foi possível ler a imagem. Tente novamente.'); };
+        leitor.readAsDataURL(arquivo);
+    });
+}
+
 function openAdminWithTrack(item) {
     if (document.getElementById('admin-modal')) document.getElementById('admin-modal').classList.remove('hidden'); switchTabs('add-tab', 'tab-trigger-add');
     document.getElementById('manual-media-url').value = item.type === 'playlist' ? `https://www.youtube.com/playlist?list=${item.youtubeId}` : `https://www.youtube.com/embed/${item.youtubeId}`;
-    document.getElementById('prev-thumb').src = item.thumb; document.getElementById('prev-title').value = item.title;
+    atualizarCapaCadastro(item.thumb, true); document.getElementById('media-cover-upload').value = ''; document.getElementById('prev-title').value = item.title;
 }
 
 function extractPlaylistId(url) { const reg = /[&?]list=([^#\&\?]+)/; const match = url.match(reg); return match ? match[1] : null; }
@@ -1425,6 +1487,13 @@ async function saveMediaToDatabase(e) {
     if(e) e.preventDefault(); const url = document.getElementById('manual-media-url').value.trim(); 
     const categoria = document.getElementById('media-category').value.trim(); const subcategoria = document.getElementById('media-subcategory').value.trim();
     if(!url || !categoria) return uiAlert("Preencha os campos."); const pId = extractPlaylistId(url); const btnSave = document.getElementById('btn-save-media');
+    const campoCapa = document.getElementById('media-cover');
+    const capaInformada = campoCapa.value.trim();
+    if (capaInformada && !/^(https?:\/\/|data:image\/(?:png|jpeg|gif|webp|avif|bmp);base64,)/i.test(capaInformada)) {
+        return uiAlert('Informe um link de imagem http:// ou https://, ou envie uma imagem pelo campo de upload.');
+    }
+    // Mantém as capas individuais ao importar uma playlist, salvo uma capa personalizada.
+    const capaPersonalizada = capaInformada && capaInformada !== campoCapa.dataset.capaAutomatica ? capaInformada : '';
 
     try {
         if(pId) {
@@ -1435,19 +1504,21 @@ async function saveMediaToDatabase(e) {
             
             for(let item of data.items) {
                 let vId = item.snippet.resourceId.videoId; let título = item.snippet.title;
-                let capa = melhorThumbYoutube(item.snippet); let linkVideo = `https://www.youtube.com/embed/${vId}`;
+                let capa = capaPersonalizada || melhorThumbYoutube(item.snippet); let linkVideo = `https://www.youtube.com/embed/${vId}`;
                 database.push({ título, link: linkVideo, capa, categoria, subcategoria });
             }
             await empurrarBancoIntegralParaServidor();
             uiAlert(`Sucesso! Foram importados ${data.items.length} vídeos.`);
         } else {
             const título = document.getElementById('prev-title').value.trim() || "Nova Mídia"; 
-            const capa = document.getElementById('prev-thumb').src;
+            const capa = capaInformada || thumbAltaPorId(extractYoutubeId(url));
             database.push({ título, link: url, capa, categoria, subcategoria });
             await empurrarBancoIntegralParaServidor();
             uiAlert("Vídeo salvo!");
         }
         document.getElementById('manual-media-url').value = ""; 
+        atualizarCapaCadastro('');
+        document.getElementById('media-cover-upload').value = '';
         document.getElementById('admin-modal')?.classList.add('hidden');
         await recarregarDadosDoBanco();
     } catch (err) { uiAlert("Erro: " + err.message); } finally { btnSave.innerText = "Salvar no meu Firebase"; btnSave.disabled = false; }
@@ -1848,13 +1919,20 @@ function setupEventListeners() {
         
         if (e.target.closest('#btn-fetch-manual')) {
             const url = document.getElementById('manual-media-url').value.trim(); if(!url) return uiAlert("Insira uma URL.");
-            const btn = e.target.closest('#btn-fetch-manual'); btn.innerText = "Buscando..."; const vId = extractYoutubeId(url);
+            const btn = e.target.closest('#btn-fetch-manual'); btn.innerText = "Buscando..."; btn.disabled = true;
+            const vId = extractYoutubeId(url), pId = extractPlaylistId(url);
             try {
-                if (vId) {
-                    const res = await fetch(`https://www.googleapis.com/youtube/v3/videos?part=snippet&id=${vId}&key=${CONFIG.YT_API_KEY}`); const data = await res.json();
-                    if (data.items && data.items.length > 0) { const snip = data.items[0].snippet; document.getElementById('prev-title').value = snip.title; document.getElementById('prev-thumb').src = melhorThumbYoutube(snip); } 
+                if (vId || pId) {
+                    const recurso = vId ? 'videos' : 'playlists';
+                    const res = await fetch(`https://www.googleapis.com/youtube/v3/${recurso}?part=snippet&id=${vId || pId}&key=${CONFIG.YT_API_KEY}`); const data = await res.json();
+                    if (!res.ok || data.error) throw new Error(data.error ? data.error.message : 'Falha na captura.');
+                    if (!data.items || !data.items.length) throw new Error('Mídia não encontrada ou indisponível.');
+                    const snip = data.items[0].snippet;
+                    document.getElementById('prev-title').value = snip.title;
+                    atualizarCapaCadastro(melhorThumbYoutube(snip) || thumbAltaPorId(vId), true);
+                    document.getElementById('media-cover-upload').value = '';
                 }
-            } catch(err) {} finally { btn.innerText = "Capturar Dados"; }
+            } catch(err) { uiAlert('Não foi possível capturar os dados: ' + err.message); } finally { btn.innerText = "Capturar Dados"; btn.disabled = false; }
         }
 
         if (e.target.closest('#btn-export-all-json')) { if (database.length > 0 || Object.keys(canaisDinamicos || {}).length > 0) downloadJSON(montarPacoteBackup(database, null), "backup_completo_streamhub"); else uiAlert("Banco vazio!"); }
@@ -2173,6 +2251,7 @@ if (waButton) {
 document.addEventListener('DOMContentLoaded', () => {
     inicializarCamposContato();
     configurarEventosLogin();
+    configurarCapaCadastro();
     setupEventListeners();
     checkSession();
 });
@@ -5203,6 +5282,26 @@ function atualizarBotaoFavoritoDoPlayer() {
 // ==========================================
 // DESCRICAO DO VIDEO EM REPRODUCAO
 // ==========================================
+// Links da descrição: https:// até o primeiro espaço (ou quebra de linha).
+// Escapa o texto antes de gerar HTML para não executar conteúdo da descrição.
+function descricaoComLinks(texto) {
+    const escapar = valor => String(valor).replace(/[&<>"']/g, c => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    }[c]));
+    const original = String(texto || '');
+    const regex = /https:\/\/[^\s]+/g;
+    let html = '', inicio = 0, match;
+    while ((match = regex.exec(original)) !== null) {
+        const link = match[0];
+        html += escapar(original.slice(inicio, match.index));
+        let valido = false;
+        try { const url = new URL(link); valido = url.protocol === 'https:' && !!url.hostname; } catch (e) {}
+        html += valido ? `<a class="descricao-link" href="${escapar(link)}" target="_blank" rel="noopener noreferrer">${escapar(link)}</a>` : escapar(link);
+        inicio = regex.lastIndex;
+    }
+    return html + escapar(original.slice(inicio));
+}
+
 let cacheDescricoes = {};
 
 async function abrirDescricaoDoVideo() {
@@ -5219,12 +5318,12 @@ async function abrirDescricaoDoVideo() {
     const vid = extractYoutubeId((faixa.link || '').trim());
 
     if (!vid) {
-        elTexto.innerText = faixa.descricao || faixa["descrição"] || 'Esta mídia não possui descrição disponível.';
+        elTexto.innerHTML = descricaoComLinks(faixa.descricao || faixa["descrição"] || 'Esta mídia não possui descrição disponível.');
         return;
     }
 
     if (cacheDescricoes[vid] !== undefined) {
-        elTexto.innerText = cacheDescricoes[vid] || 'Este vídeo não possui descrição.';
+        elTexto.innerHTML = descricaoComLinks(cacheDescricoes[vid] || 'Este vídeo não possui descrição.');
         return;
     }
 
@@ -5234,7 +5333,7 @@ async function abrirDescricaoDoVideo() {
         const data = await res.json();
         const desc = data.items && data.items[0] ? (data.items[0].snippet.description || '') : '';
         cacheDescricoes[vid] = desc;
-        elTexto.innerText = desc || 'Este vídeo não possui descrição.';
+        elTexto.innerHTML = descricaoComLinks(desc || 'Este vídeo não possui descrição.');
     } catch (e) {
         elTexto.innerText = 'Não foi possível carregar a descrição agora.';
     }
@@ -6873,7 +6972,7 @@ function tocarAudioNoPlayer(track, link, rawPlayerEl) {
                     </div>
                     <div class="guest-watch-desc">
                         <span class="guest-card-meta">${numeroCompacto(st.viewCount)} visualizações · ${esc(tempoRelativo(s.publishedAt))} · ${esc(duracaoLegivel(v.contentDetails?.duration))}</span>
-                        <p>${esc(decodificarHtml(s.description || "Sem descrição.")).replace(/\n/g, "<br>")}</p>
+                        <p>${descricaoComLinks(decodificarHtml(s.description || "Sem descrição."))}</p>
                     </div>
                     <div class="guest-comments">
                         <h3><i class="fas fa-comments"></i> Comentários</h3>
@@ -8437,4 +8536,31 @@ async function sondarEReproduzir(track, link, video, iframe, index) {
         });
         firebase.auth().onAuthStateChanged(iniciar);
     }
+})();
+
+// ==========================================
+// BARRA DE ROLAGEM SUAVE AO USAR O ROLLER (SOMENTE DESKTOP)
+// ==========================================
+(function () {
+    const mq = window.matchMedia('(min-width: 1025px) and (hover: hover) and (pointer: fine)');
+    const timers = new WeakMap();
+    function sync() { document.documentElement.classList.toggle('wheel-sb', mq.matches); }
+    sync();
+    (mq.addEventListener ? mq.addEventListener('change', sync) : mq.addListener(sync));
+    function scrollableParent(el) {
+        while (el && el !== document.body && el !== document.documentElement) {
+            const s = getComputedStyle(el);
+            if (/(auto|scroll)/.test(s.overflowY + s.overflowX) &&
+                (el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth)) return el;
+            el = el.parentElement;
+        }
+        return document.documentElement;
+    }
+    window.addEventListener('wheel', function (e) {
+        if (!mq.matches) return;
+        const el = scrollableParent(e.target);
+        el.classList.add('sb-active');
+        clearTimeout(timers.get(el));
+        timers.set(el, setTimeout(function () { el.classList.remove('sb-active'); }, 900));
+    }, { passive: true });
 })();

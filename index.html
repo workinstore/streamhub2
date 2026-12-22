@@ -335,6 +335,15 @@
                                 <label>Título Identificador</label>
                                 <input type="text" id="prev-title" placeholder="Nome do card">
                             </div>
+                            <div class="input-block">
+                                <label for="media-cover">Capa da mídia (link ou base64)</label>
+                                <input type="text" id="media-cover" placeholder="https://exemplo.com/capa.jpg ou data:image/...;base64,...">
+                            </div>
+                            <div class="input-block media-cover-upload-block">
+                                <label for="media-cover-upload">Enviar imagem de capa (base64)</label>
+                                <input type="file" id="media-cover-upload" accept="image/png,image/jpeg,image/gif,image/webp,image/avif,image/bmp">
+                                <small>A imagem enviada será convertida em base64 e salva junto à mídia.</small>
+                            </div>
                             <div class="inline-inputs">
                                 <div class="input-block" style="flex:1;">
                                     <label>Categoria Alvo</label>

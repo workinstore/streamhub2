@@ -3874,3 +3874,44 @@ body.comunidade-aberta { overflow: hidden; }
 }
 .login-loading-text { margin: 0; font-size: 0.95rem; font-weight: 600; }
 @keyframes login-spin { to { transform: rotate(360deg); } }
+
+/* ==========================================
+   BARRA DE ROLAGEM SUAVE AO USAR O ROLLER (SOMENTE DESKTOP)
+   ========================================== */
+@property --sb-alpha {
+    syntax: '<number>';
+    inherits: true;
+    initial-value: 0;
+}
+@media (min-width: 1025px) and (hover: hover) and (pointer: fine) {
+    html.wheel-sb *, html.wheel-sb {
+        scrollbar-width: thin !important;
+        scrollbar-color: rgba(255, 255, 255, calc(var(--sb-alpha) * 0.35)) transparent !important;
+        transition: --sb-alpha 0.45s ease, scrollbar-color 0.45s ease;
+    }
+    html.wheel-sb .sb-active {
+        --sb-alpha: 1;
+    }
+    html.wheel-sb::-webkit-scrollbar,
+    html.wheel-sb *::-webkit-scrollbar {
+        width: 8px !important;
+        height: 8px !important;
+        background: transparent !important;
+    }
+    html.wheel-sb *::-webkit-scrollbar-thumb,
+    html.wheel-sb::-webkit-scrollbar-thumb {
+        background: rgba(255, 255, 255, calc(var(--sb-alpha) * 0.35)) !important;
+        border-radius: 8px !important;
+    }
+}
+
+/* Links clicáveis nas descrições do acervo e do Mini YouTube. */
+.video-desc-text .descricao-link,
+.guest-watch-desc .descricao-link {
+    color: var(--theme-color);
+    text-decoration: underline;
+    overflow-wrap: anywhere;
+}
+.descricao-link:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.media-cover-upload-block small { display: block; margin-top: 6px; color: var(--text-gray); font-size: 0.8rem; }
+.preview-fields { min-width: 0; }
